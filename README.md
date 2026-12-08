@@ -6,6 +6,8 @@
 - **读写硬隔离**：云端固定引擎严格禁止改动 `00_control` 与 `01_inbox`，仅写入 `02_outbox`。
 - **安全防泄漏**：上传前自动执行路径黑名单（`.bridgeignore`）+ 敏感密钥/凭据正则扫描，命中即阻断。
 
+> 完整端到端实战操作、4 大场景示例与排障手册请直接查阅：**[`docs/HOWTO.md`](docs/HOWTO.md)**。
+
 ## 目录结构
 
 ```text
@@ -16,7 +18,7 @@ geminiTask/
 ├── samples/         # Phase 0 最小冒烟验证样本（含正常文档、口径冲突、缺损附录）
 ├── src/bridge/      # 零 Token Python CLI（check / prep / init / clean / submit / collect / push / pull）
 ├── deploy/          # 本地 cron 样例 & GitHub Actions 私有库自动推送模板
-├── docs/            # 架构设计 (DESIGN.md) & OAuth 生产模式配置指南 (OAUTH_SETUP.md)
+├── docs/            # 详细使用手册 (HOWTO.md)、架构设计 (DESIGN.md) & OAuth 指南 (OAUTH_SETUP.md)
 └── tests/           # 单元测试（校验解析器、安全扫描、预处理与 Upsert/Export 逻辑）
 ```
 
