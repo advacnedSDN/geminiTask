@@ -1,0 +1,47 @@
+# 私有 GitHub 仓库无人值守接入模板
+# 将本文件放入目标私有仓库的 .github/workflows/gemini-bridge.yml
+# 需在仓库 Settings -> Secrets and variables -> Actions 中配置：
+#   - GOOGLE_OAUTH_CLIENT_ID
+#   - GOOGLE_OAUTH_CLIENT_SECRET
+#   - GOOGLE_OAUTH_REFRESH_TOKEN  (Google Cloud OAuth 同意屏幕必须切至 In Production)
+
+name: Push Code Changes to Gemini_Bridge
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+jobs:
+  push-to-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Gemini_Bridge dependencies
+        run: |
+          pip install PyYAML google-api-python-client google-auth google-auth-oauthlib google-auth-httplib2
+          pip install -e .
+
+      - name: Generate RECENT_CHANGES.md & validate safety
+        run: |
+          gemini-bridge prep git-diff --repo . --commits 10 --base "${{ github.event.before || 'HEAD~1' }}"
+          gemini-bridge check
+
+      - name: Upsert to Google Drive (00_control & 01_inbox)
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
+        run: |
+          gemini-bridge --non-interactive push --inbox-only

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gemini-bridge"
+version = "0.1.0"
+description = "Zero-token local sync & preprocessing bridge between local repos and Google Drive for Gemini Web Tasks"
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML>=6.0",
+    "google-api-python-client>=2.100.0",
+    "google-auth>=2.23.0",
+    "google-auth-oauthlib>=1.1.0",
+    "google-auth-httplib2>=0.1.1",
+]
+
+[project.scripts]
+gemini-bridge = "bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

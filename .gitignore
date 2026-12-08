@@ -1,0 +1,33 @@
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+.secrets/
+credentials*.json
+client_secret*.json
+token*.json
+*.pem
+*.key
+id_rsa*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Local sync state, active task prompt & downloaded artifacts
+.bridge_state.json
+workspace/00_control/TASK.md
+workspace/01_inbox/*
+!workspace/01_inbox/.gitkeep
+workspace/02_outbox/*
+!workspace/02_outbox/.gitkeep
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,13 @@
+# Gemini_Bridge 零 Token 本地定时同步样例（crontab -e）
+# 假设 Gemini Web Task 排程设在每日 12:30 与 22:30：
+# - 提前 10 分钟零 Token 推送最新 TASK.md 与 01_inbox 材料
+# - 延后 30 分钟零 Token 拉回 02_outbox 交付物 (.md / .csv)
+
+PROJECT_DIR=/home/administrator/project/geminiTask
+PYTHON_BIN=/home/administrator/project/geminiTask/.venv/bin/python
+
+# 每日 12:20 & 22:20 自动推送上行（0 Token）
+20 12,22 * * * cd $PROJECT_DIR && $PYTHON_BIN -m bridge --non-interactive push >> $PROJECT_DIR/cron_push.log 2>&1
+
+# 每日 13:00 & 23:00 自动拉取结果回流本地（0 Token）
+0 13,23 * * * cd $PROJECT_DIR && $PYTHON_BIN -m bridge --non-interactive pull >> $PROJECT_DIR/cron_pull.log 2>&1

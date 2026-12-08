@@ -1,0 +1,59 @@
+# 严格安全排除清单：匹配以下规则的目录/文件严禁进入 01_inbox 或上传至 Google Drive
+
+# 版本控制与依赖产物
+.git/
+.svn/
+.hg/
+node_modules/
+__pycache__/
+.venv/
+venv/
+dist/
+build/
+target/
+*.pyc
+*.pyo
+
+# 密钥、环境变量与凭据（红线）
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+*credentials*.json
+*client_secret*.json
+*token*.json
+*.kubeconfig
+.npmrc
+.pypirc
+.netrc
+
+# 归档、备份与临时噪声
+*archive*
+*backup*
+*.bak
+*.tmp
+*.swp
+*.log
+.DS_Store
+Thumbs.db
+
+# 二进制与压缩包
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.exe
+*.dll
+*.so
+*.dylib
+*.bin
+*.sqlite
+*.db

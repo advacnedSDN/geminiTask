@@ -1,0 +1,91 @@
+# Gemini_Bridge 主配置文件
+# 所有云端目录必须位于 Google Drive "我的云端硬盘 (My Drive)" 根目录，严禁使用"计算机"备份区
+
+drive:
+  root_folder_name: "Gemini_Bridge"
+  root_folder_id: "1kicuOAmiOmLeBl63rE-0LwEFh3BUOLNK"
+  folders:
+    control:
+      name: "00_control"
+      id: "1QVqn6ioyx-luI2zJIKPRtRU1C4gvGCHl"
+    inbox:
+      name: "01_inbox"
+      id: "1-Po6BT8-LwRe3aDLuYzdVBJXonJ3-VVj"
+    outbox:
+      name: "02_outbox"
+      id: "1ke_sw-Fof9grYWHwmIilnTlYB2GusNyw"
+
+local:
+  control_dir: "workspace/00_control"
+  inbox_dir: "workspace/01_inbox"
+  outbox_dir: "workspace/02_outbox"
+  ignore_file: "config/.bridgeignore"
+  state_file: ".bridge_state.json"
+
+auth:
+  # 严格最小权限：仅允许访问本 OAuth 应用创建的桥接目录及文件
+  # 注意：若使用全新 OAuth Client，请执行 `python3 -m bridge init` 绑定专属目录 ID；
+  # 若复用与 google-drive MCP 相同的 OAuth Client，可直接使用上方已生成的 Folder ID。
+  scopes:
+    - "https://www.googleapis.com/auth/drive.file"
+  client_secrets_file: ".secrets/client_secret.json"
+  token_file: ".secrets/token.json"
+
+sync:
+  # 上行保护：禁止将云端 01_inbox 中未在本地出现的文件盲目删除（默认 false 更安全）
+  prune_remote_inbox: false
+  # 单文件上传大小上限（MB），防止大二进制误传
+  max_file_size_mb: 15
+  # 下行导出格式映射（Google Workspace 原生文档自动转为本地纯文本）
+  export_formats:
+    "application/vnd.google-apps.document":
+      mime_type: "text/markdown"
+      extension: ".md"
+    "application/vnd.google-apps.spreadsheet":
+      mime_type: "text/csv"
+      extension: ".csv"
+    "application/vnd.google-apps.presentation":
+      mime_type: "text/plain"
+      extension: ".txt"
+
+preprocess:
+  # Git 变更摘要默认配置
+  recent_changes_filename: "RECENT_CHANGES.md"
+  default_git_commit_count: 10
+  max_diff_chars: 120000
+  # 碎片源码合并打包配置
+  bundle_subdir: "src_bundles"
+  max_bundle_chars: 180000
+  allowed_code_extensions:
+    - ".py"
+    - ".ts"
+    - ".tsx"
+    - ".js"
+    - ".jsx"
+    - ".go"
+    - ".rs"
+    - ".c"
+    - ".cc"
+    - ".cpp"
+    - ".h"
+    - ".hpp"
+    - ".java"
+    - ".md"
+    - ".yaml"
+    - ".yml"
+    - ".toml"
+    - ".json"
+    - ".sql"
+    - ".proto"
+    - ".sh"
+
+security:
+  # 启用上传前内容敏感正则扫描（命中 PAT / 私钥 / 密码即阻断上传）
+  scan_secrets_before_upload: true
+  # 允许的文件名/路径排除规则同时叠加 config/.bridgeignore
+  blocked_filenames:
+    - ".env"
+    - "credentials.json"
+    - "token.json"
+    - "id_rsa"
+    - "id_ed25519"
