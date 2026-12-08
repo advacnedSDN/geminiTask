@@ -18,8 +18,9 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Local sync state, active task prompt & downloaded artifacts
+# Local sync state, active task prompt, cloned target repos & downloaded artifacts
 .bridge_state.json
+repos/
 workspace/00_control/TASK.md
 workspace/01_inbox/*
 !workspace/01_inbox/.gitkeep
