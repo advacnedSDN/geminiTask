@@ -66,12 +66,13 @@ gemini-bridge --help
    - 紧接完整粘贴 `prompts/gemini_task_engine.md` 中 `---` 之后的全部内容。
 4. 创建完成后在 **Scheduled actions / Tasks** 面板核对下次触发时间。
 
-> **为什么可以放心设每小时跑？**
-> 固定提示词内置了 **4 重短路保护**：
+> **4 重短路保护（防空转与防重入）**：
 > - `00_control` 无 `TASK.md`（空闲态）→ 安静 `[SKIPPED]`
 > - `status: PAUSED` → 安静 `[SKIPPED]`
-> - `02_outbox` 已存在 `OUT_{task_id}*` → `ACTIVE_ONCE` 幂等 `[SKIPPED]`
+> - `02_outbox` 已存在 `DONE_{task_id}` / `OUT_{task_id}*` → `ACTIVE_ONCE` 幂等 `[SKIPPED]`
 > - `02_outbox` 已存在 60 分钟内的 `LOCK_{task_id}_RUNNING` → 防重入 `[SKIPPED]`
+>
+> **防上下文污染维护建议**：Gemini Web 同一个定时排程会把历次触发追加到同一对话线程中。固定 Prompt 已通过「无状态隔离红线 + 对话仅输出 ≤ 4 行极简纯回执」把污染降到最低；仍建议**每周或切换完全不同的大项目前，删掉旧定时任务并在新空白对话重新粘贴一次**彻底清零线程历史。对于超关键的重度深审，也可直接新开空白会话手动运行。
 
 ---
 
@@ -212,3 +213,4 @@ crontab -e
 | 上传被 `[ERROR] 检测到疑似敏感凭据` 阻断 | 待传文件中包含疑似 PAT / API Key / 私钥 / 密码字面量 | 按报错行号检查并脱敏，或将文件加入 `config/.bridgeignore` |
 | 云端任务直接返回 `[SKIPPED]` | ① `00_control` 无 `TASK.md`；② `status=PAUSED`；③ `02_outbox` 已有同 `task_id` 的 `OUT_` 产物或 60 分钟内的 `LOCK_` 锁 | 新任务请换新的 `task_id`，或先执行 `gemini-bridge clean` 清理云端三区 |
 | 误清了云端文件 | `clean` / `collect` 均采用**移入回收站**而非永久删除 | 打开 Google Drive 网页版「回收站（Trash）」30 天内一键还原 |
+| 定时任务切换项目后出现前序内容串味 | Gemini Scheduled Action 会把多次执行追加到同一对话线程 | 确保已使用含红线第 4 条与 ≤4 行纯回执的最新版 `prompts/gemini_task_engine.md`；定期（如每周或切换大项目前）删掉旧定时任务、新开空白会话重建 |
