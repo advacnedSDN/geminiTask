@@ -8,9 +8,11 @@ import json
 import mimetypes
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from bridge.config import BridgeConfig
 from bridge.sanitizer import Sanitizer, SecretFinding
@@ -35,6 +37,26 @@ class SyncReport:
     skipped_filtered: list[tuple[str, str]] = field(default_factory=list)
     downloaded: list[str] = field(default_factory=list)
     trashed: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TaskOutboxSnapshot:
+    task_id: str
+    state: str  # "PENDING" | "RUNNING" | "DONE"
+    lock_files: list[str]
+    done_files: list[str]
+    out_files: list[dict[str, Any]]
+    fingerprint: tuple[tuple[str, str, str, str], ...]
+
+
+@dataclass
+class WatchResult:
+    status: str  # "COLLECTED" | "TIMEOUT" | "NETWORK_ERROR"
+    reason: str
+    polls: int
+    pull_report: SyncReport | None = None
+    clean_results: dict[str, SyncReport] | None = None
+    local_inbox_removed: list[str] = field(default_factory=list)
 
 
 def sha256_file(path: Path) -> str:
@@ -311,8 +333,9 @@ class DriveBridgeSyncer:
                     _walk(file_id, target_dir / safe_local_filename(name))
                     continue
 
-                # Skip transient in-progress claim locks (they are cleaned up on collect/clean)
-                if name.startswith("LOCK_"):
+                # Skip transient in-progress claim locks & completion sentinels
+                # (they are cleaned up together on collect/clean)
+                if name.startswith("LOCK_") or name.startswith("DONE_"):
                     continue
 
                 export_rule = export_map.get(mime)
@@ -398,6 +421,175 @@ class DriveBridgeSyncer:
                 dry_run=dry_run,
             )
         return results
+
+    def inspect_task_outbox_state(self, task_id: str) -> TaskOutboxSnapshot:
+        """Inspect 02_outbox for LOCK_{task_id}*, OUT_{task_id}*, and DONE_{task_id}* markers."""
+        items = self.list_folder(self.cfg.outbox_folder_id)
+        lock_prefix = f"LOCK_{task_id}"
+        done_prefix = f"DONE_{task_id}"
+        out_prefix = f"OUT_{task_id}"
+
+        lock_files: list[str] = []
+        done_files: list[str] = []
+        out_files: list[dict[str, Any]] = []
+
+        for item in items:
+            name = str(item.get("name", ""))
+            if name.startswith(lock_prefix):
+                lock_files.append(name)
+            elif name.startswith(done_prefix):
+                done_files.append(name)
+            elif name.startswith(out_prefix):
+                out_files.append(item)
+
+        fp = tuple(
+            sorted(
+                (
+                    str(it.get("id", "")),
+                    str(it.get("name", "")),
+                    str(it.get("modifiedTime", "")),
+                    str(it.get("size", "")),
+                )
+                for it in out_files
+            )
+        )
+        if done_files:
+            state = "DONE"
+        elif lock_files or out_files:
+            state = "RUNNING"
+        else:
+            state = "PENDING"
+
+        return TaskOutboxSnapshot(
+            task_id=task_id,
+            state=state,
+            lock_files=sorted(lock_files),
+            done_files=sorted(done_files),
+            out_files=out_files,
+            fingerprint=fp,
+        )
+
+    def watch_and_collect(
+        self,
+        task_id: str,
+        interval_sec: float = 60.0,
+        timeout_sec: float = 7200.0,
+        stable_polls: int = 3,
+        require_done: bool = False,
+        out_dir: Path | None = None,
+        auto_clean: bool = True,
+        include_local_inbox: bool = False,
+        force: bool = False,
+        max_consecutive_errors: int = 10,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        log_fn: Callable[[str], None] = print,
+    ) -> WatchResult:
+        """Zero-token polling loop watching 02_outbox LOCK_/DONE_/OUT_ markers and auto-collecting."""
+        target_out_dir = out_dir or self.cfg.outbox_dir
+        start_ts = monotonic_fn()
+        polls = 0
+        consecutive_errors = 0
+        last_fp: tuple[tuple[str, str, str, str], ...] | None = None
+        stable_count = 0
+
+        def _log(msg: str) -> None:
+            ts = datetime.now().strftime("%H:%M:%S")
+            log_fn(f"[{ts}] {msg}")
+
+        _log(
+            f"[WATCH] 启动轮询 task_id={task_id} (interval={int(interval_sec)}s, "
+            f"timeout={int(timeout_sec)}s, require_done={require_done}, stable_polls={stable_polls})"
+        )
+
+        while True:
+            polls += 1
+            elapsed = monotonic_fn() - start_ts
+
+            try:
+                snap = self.inspect_task_outbox_state(task_id)
+                consecutive_errors = 0
+            except Exception as exc:
+                consecutive_errors += 1
+                _log(
+                    f"[WARN] 第 {polls} 次轮询异常 ({consecutive_errors}/{max_consecutive_errors}): {exc}"
+                )
+                if consecutive_errors >= max_consecutive_errors:
+                    return WatchResult(
+                        status="NETWORK_ERROR",
+                        reason=f"连续 {consecutive_errors} 次轮询失败，已中止（未清理云端）: {exc}",
+                        polls=polls,
+                    )
+                if elapsed >= timeout_sec:
+                    return WatchResult(
+                        status="TIMEOUT",
+                        reason=f"等待超过 {int(timeout_sec)}s 仍未完成（未清理云端）",
+                        polls=polls,
+                    )
+                sleep_fn(interval_sec)
+                continue
+
+            ready_reason: str | None = None
+            if snap.state == "DONE":
+                ready_reason = f"检测到完成哨兵 {snap.done_files[0]}"
+            elif not require_done and snap.out_files:
+                if snap.fingerprint == last_fp:
+                    stable_count += 1
+                else:
+                    last_fp = snap.fingerprint
+                    stable_count = 1
+                if stable_count >= max(1, stable_polls):
+                    ready_reason = f"未见 DONE_ 哨兵，但 OUT_ 交付物已连续 {stable_count} 轮稳定无变化（兜底触发）"
+            else:
+                last_fp = None
+                stable_count = 0
+
+            if ready_reason:
+                _log(f"[READY] {ready_reason}，开始拉取交付物至 {target_out_dir} ...")
+                pull_rep = self.pull_outbox(
+                    remote_outbox_id=self.cfg.outbox_folder_id,
+                    local_outbox_dir=target_out_dir,
+                    dry_run=False,
+                    force=force,
+                )
+                _log(
+                    f"[PULL] 拉取/导出 {len(pull_rep.downloaded)} 项，未变更跳过 {len(pull_rep.skipped_unchanged)} 项"
+                )
+                clean_res: dict[str, SyncReport] | None = None
+                removed_local: list[str] = []
+                if auto_clean:
+                    clean_res = self.clean_all_remote_zones(dry_run=False)
+                    trashed_total = sum(len(r.trashed) for r in clean_res.values())
+                    _log(f"[CLEAN] 已将云端三区共 {trashed_total} 项移入 Google Drive 回收站")
+                if include_local_inbox:
+                    removed_local = clean_local_inbox(self.cfg.inbox_dir, dry_run=False)
+                    _log(f"[LOCAL] 已清理本地 01_inbox 共 {len(removed_local)} 项")
+
+                return WatchResult(
+                    status="COLLECTED",
+                    reason=ready_reason,
+                    polls=polls,
+                    pull_report=pull_rep,
+                    clean_results=clean_res,
+                    local_inbox_removed=removed_local,
+                )
+
+            if snap.state == "PENDING":
+                _log(f"[PENDING] task_id={task_id} 等待云端触发 (poll={polls}, elapsed={int(elapsed)}s)")
+            else:
+                _log(
+                    f"[RUNNING] task_id={task_id} 云端执行中 "
+                    f"(lock={len(snap.lock_files)}, out={len(snap.out_files)}, "
+                    f"stable={stable_count}/{stable_polls}, elapsed={int(elapsed)}s)"
+                )
+
+            if elapsed >= timeout_sec:
+                return WatchResult(
+                    status="TIMEOUT",
+                    reason=f"等待超过 {int(timeout_sec)}s 仍未完成（未清理云端）",
+                    polls=polls,
+                )
+            sleep_fn(interval_sec)
 
 
 def clean_local_inbox(inbox_dir: Path, dry_run: bool = False) -> list[str]:

@@ -27,11 +27,11 @@ AI 生成任务卡前，必须先核对 `prompts/gemini_task_engine.md` 的 6 �
 | `prompts/gemini_task_engine.md` 固定流程 | `TASK.md` 必须对应的位置与写法 | 避坑红线 |
 | --- | --- | --- |
 | **第 1 步**：读取 `00_control/TASK.md`（无文件则返回 `[SKIPPED] 当前无待执行任务`） | 文件名固定为 `TASK.md`，放入 `00_control/` | 不要改名为其他文件名 |
-| **第 2 步（门禁与防重入）**：读取顶部 `task_id` 与 `status`；校验 `PAUSED`、`OUT_{task_id}*` 及 60 分钟内 `LOCK_{task_id}_RUNNING` | **顶部必须显式提供 `task_id` 与 `status`**（支持 YAML `---` 或最简 2 行 `task_id:` / `status:`） | `task_id` 每次新任务必须唯一，仅含 `A-Za-z0-9_-`；单次任务一律 `status: ACTIVE_ONCE` |
+| **第 2 步（门禁与防重入）**：读取顶部 `task_id` 与 `status`；校验 `PAUSED`、`DONE_{task_id}`/`OUT_{task_id}*` 及 60 分钟内 `LOCK_{task_id}_RUNNING` | **顶部必须显式提供 `task_id` 与 `status`**（支持 YAML `---` 或最简 2 行 `task_id:` / `status:`） | `task_id` 每次新任务必须唯一，仅含 `A-Za-z0-9_-`；单次任务一律 `status: ACTIVE_ONCE` |
 | **第 3 步（占坑加锁）**：读 `01_inbox/` 前先在 `02_outbox/` 建 `LOCK_{task_id}_RUNNING` | 无需在 `TASK.md` 重复写加锁逻辑，由引擎自动完成 | 严禁在 `TASK.md` 里指令云端删除历史文件或修改 `00_control`/`01_inbox` |
 | **第 4 步（执行正文要求）**：“是否需要读取 `01_inbox/`、读哪些文件、扮演什么角色、怎么分析或创作、交付什么格式，全部以 `TASK.md` 里的要求为准” | **必须在 `TASK.md` 正文显式写清**：<br>1) 是否读取 `01_inbox/`（不需要则明写「**本次无需读取 `01_inbox/`**」；需要则逐一列出文件名与用途）；<br>2) 角色、分析/创作步骤与审查维度；<br>3) 若引用了 `00_control/skills/` 下的规范文档，也在正文明确点名让其读取 | **绝不能只把规则塞在 YAML 元数据（如 `scan_mode: none` / `exclude_keywords`）里而不在正文写明**——因为极简引擎第 4 步只按正文语义执行！ |
-| **第 5 步（落盘 `02_outbox/`）**：文件名统一以 `OUT_{task_id}_YYYY-MM-DD_` 开头防覆盖；无法直建的原始后缀自动降级写入 Google 文档代码块 | **必须在 `TASK.md` 正文明确写出**：<br>1) 每个交付物的类型（Google 文档 / Google 表格 / `.html`/`.svg` 原始文件）；<br>2) **带 `OUT_{task_id}_YYYY-MM-DD_` 前缀的精确文件名**；<br>3) 文档必备章节 / 表格固定首行表头 / 原始文件的降级代码块兜底要求 | 若没在正文明确写 `Google 表格` 与表头，云端可能只建 Google 文档；所有产出都必须遵守 `OUT_{task_id}_YYYY-MM-DD_` 前缀 |
-| **第 6 步（精炼摘要）**：输出 `task_id`、核心结果与新建文件名列表（不含 `LOCK_`） | 可在正文补充希望摘要重点凸显的结论指标（如 `PASS/BLOCKED`、P0/P1/P2 计数） | 无需重复写摘要模板，避免与引擎第 6 步冲突 |
+| **第 5 步（落盘 `02_outbox/` + `DONE_` 哨兵）**：文件名统一以 `OUT_{task_id}_YYYY-MM-DD_` 开头防覆盖；表格写满首张工作表；全部交付物落盘后最后建 `DONE_{task_id}` | **必须在 `TASK.md` 正文明确写出**：<br>1) 每个交付物的类型（Google 文档 / Google 表格 / `.html`/`.svg` 原始文件）；<br>2) **带 `OUT_{task_id}_YYYY-MM-DD_` 前缀的精确文件名**；<br>3) 文档必备章节 / 表格固定首行表头（**并强调写入首张工作表，切勿留空表**） / 原始文件的降级代码块兜底要求 | 若没强调写入首张工作表，云端可能只建空表；所有产出都必须遵守 `OUT_{task_id}_YYYY-MM-DD_` 前缀 |
+| **第 6 步（精炼摘要）**：输出 `task_id`、核心结果与新建文件名列表（不含 `LOCK_` / `DONE_`） | 可在正文补充希望摘要重点凸显的结论指标（如 `PASS/BLOCKED`、P0/P1/P2 计数） | 无需重复写摘要模板，避免与引擎第 6 步冲突 |
 
 ### 顶部元数据校验兼容（对齐 `src/bridge/task_parser.py`）
 - **极简写法（纯创作/轻量任务推荐）**：顶部仅写 2 行 `task_id: ...` 与 `status: ACTIVE_ONCE`，空一行后直接写正文（完全对齐 `gemini_task_engine.md` 第 2 步，且直接通过 `task_parser.py` 校验）。
@@ -53,11 +53,12 @@ AI 生成任务卡前，必须先核对 `prompts/gemini_task_engine.md` 的 6 �
    - **必须先运行 `PYTHONPATH=src python3 -m bridge check`**（校验 `TASK.md` 格式 + 全量敏感正则扫描）；
    - 上传 `TASK.md` 至云端 `00_control/`，上传材料至云端 `01_inbox/`。
    - CLI：`gemini-bridge submit --clean-first`（已合并 Step 1 + Step 2）。
-3. **Step 3 — 拉取交付物 + 清空云端三区**
-   - 从云端 `02_outbox/` 拉取全部产物至本地 `workspace/02_outbox/`（Google Docs 自动导出 `.md`，Google Sheets 自动导出 `.csv`，原始 `.html`/`.svg` 等原样流式下载，**自动跳过 `LOCK_*` 占位锁文件**）；
-   - 下载全部无异常后，将云端三区所有文件（含 `LOCK_*`、`TASK.md`、`01_inbox/*`、`02_outbox/*`）移入回收站，恢复空闲态；
+3. **Step 3 — 拉取交付物 + 清空云端三区（支持本地 0 Token 后台轮询）**
+   - 自动轮询模式：提交后可在本地拉起 `gemini-bridge watch --task-id <id> --interval 60`（0 Token 每分钟轮询 `02_outbox/` 的 `LOCK_` 与 `DONE_` 标记，检测到 `DONE_{task_id}` 或 `OUT_` 稳定后自动拉回并清场）；
+   - 手动回收模式：从云端 `02_outbox/` 拉取全部产物至本地 `workspace/02_outbox/`（Google Docs 自动导出 `.md`，Google Sheets 自动导出 `.csv`，原始 `.html`/`.svg` 等原样流式下载，**自动跳过 `LOCK_*` 与 `DONE_*` 标记文件**）；
+   - 下载全部无异常后，将云端三区所有文件（含 `LOCK_*`、`DONE_*`、`TASK.md`、`01_inbox/*`、`02_outbox/*`）移入回收站，恢复空闲态；
    - 向用户汇报本地产物的**绝对路径**与关键校验信息（行数/字节数/完整性）。
-   - CLI：`gemini-bridge collect [--include-local-inbox]`。
+   - CLI：`gemini-bridge collect [--include-local-inbox]` 或 `gemini-bridge watch --task-id <id>`。
 
 ---
 

@@ -53,15 +53,20 @@
   - `exclude_keywords`：排除归档、备份等干扰文件。
 - **`outputs` 交付物配置**：按需启用 `google_doc`（深审报告）与 `google_sheet`（P0/P1/P2 问题追踪表）。
 
-## 5. 云端固定引擎执行流（`prompts/gemini_task_engine.md`）
+## 5. 云端固定引擎执行流与三态标记协议（`prompts/gemini_task_engine.md`）
 
-1. **红线声明与门禁短路**：最高优先级禁止修改 `00_control` 与 `01_inbox`；解析 `TASK.md`，若 `PAUSED` 或 `ACTIVE_ONCE` 已有 `OUT_{task_id}` 产物，立即退出。
-2. **输入扫描**：按 `scan_mode` + `exclude_keywords` 定位目标文档，增量无变更则退出。
-3. **交叉核对与质量约束**：按 `TASK.md` 正文与关联 Skill 执行跨文档核对、P0/P1/P2 分级、逐条出处溯源；遇到损坏/加密/不可解析/字段缺失强制输出《异常与缺失数据清单》，口径冲突标记「待人工裁决」，严禁脑补或静默丢弃。
-4. **防覆盖落盘**：输出精炼对话摘要，并在 `02_outbox` 以 `OUT_{task_id}_YYYY-MM-DD_{类型}` 落盘交付。
+1. **红线声明与门禁短路**：最高优先级禁止修改 `00_control` 与 `01_inbox`；严禁对外发邮件；解析 `TASK.md`，若无文件、`PAUSED`、`ACTIVE_ONCE` 已有 `DONE_{task_id}` / `OUT_{task_id}*` 或 60 分钟内存在 `LOCK_{task_id}_RUNNING`，立即短路退出。
+2. **占坑加锁（`RUNNING`）**：读取 `01_inbox` 前先在 `02_outbox/` 创建 `LOCK_{task_id}_RUNNING`。
+3. **执行与全量落盘**：完全按 `TASK.md` 正文执行分析或创作，所有交付物以 `OUT_{task_id}_YYYY-MM-DD_{类型}` 落盘至 `02_outbox/`（Google 表格需写入首张工作表，严禁留空）。
+4. **原子完成提交点（`DONE`）**：待全部 `OUT_*` 文件写入完毕后，在 `02_outbox/` 创建 `DONE_{task_id}` 完成哨兵文件，供本地轮询器精确判定任务完成（杜绝写一半被提前拉走清场的竞态）。
 
-## 6. 定时排程与配额管理
+## 6. 定时排程与本地零 Token 自动回收（`gemini-bridge watch`）
 
-Gemini Web Task 定时排程最低粒度为 **1 小时**，账号上限 **15 个并发任务 / 50 个启用排程**（Pro/Ultra）。面向代码设计与方案审核场景，推荐使用：
-- **常规巡检（推荐）**：每日 1–3 次固定时间点（如 12:30、18:30、23:30），配合本地 `cron` 在触发前 10 分钟执行 `push`，触发后 30 分钟执行 `pull`。
-- **单次专项审核**：将 `status` 设为 `ACTIVE_ONCE` + 新 `task_id`，执行完自动幂等锁死不重跑。
+Gemini Web Task 定时排程最低粒度为 **1 小时**，账号上限 **15 个并发任务 / 50 个启用排程**（Pro/Ultra）。
+
+- **云端侧（低频合规排程）**：仅保留 1 个常规排程（如每小时 `:05` 或每天 1–3 次），空闲期与防重入全部 `[SKIPPED]`。
+- **本地侧（零 Token 每分钟轮询自动回收，无需邮件通知）**：
+  - 提交任务后，本地拉起 `gemini-bridge watch --task-id <id> --interval 60`（或 `gemini-bridge submit --clean-first --watch`），**完全 0 Token、不占 LLM 对话**；
+  - 每 60 秒经 Drive API 轻查 `02_outbox/` 中的 `LOCK_{task_id}_RUNNING` 与 `DONE_{task_id}` 标记：
+    - 仅见 `LOCK_*` → 持续等待（绝不提前拉取）；
+    - 检测到 `DONE_{task_id}`（或兜底模式下 `OUT_{task_id}*` 连续 3 轮无变更）→ 自动执行 `collect` 导出 `.md`/`.csv`/原始文件到本地（自动跳过 `LOCK_*`/`DONE_*`），并将云端三区移入回收站恢复空闲态。

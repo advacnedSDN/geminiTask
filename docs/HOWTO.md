@@ -96,10 +96,13 @@ gemini-bridge clean
 # 离线检查 TASK.md 格式与敏感凭据防泄漏（0 网络请求）
 gemini-bridge check
 
-# Step 2：合并 Step 1 + Step 2（先校验本地安全，再清云端三区，最后上传 TASK.md 与 01_inbox）
-gemini-bridge submit --clean-first
+# Step 2：合并 Step 1 + Step 2（加 --watch-daemon 推完自动拉起本地 0 Token 每分钟轮询，完成后自动拉回并清场）
+gemini-bridge submit --clean-first --watch-daemon
 
-# Step 3：拉取 02_outbox 全部交付物（自动将 Docs 转 .md、Sheets 转 .csv，自动跳过 LOCK_* 占位锁），
+# 独立启动每分钟轮询（监听 LOCK_ 与 DONE_ 标记，默认 60 秒 1 次，超时 2 小时）
+gemini-bridge watch --task-id <task_id> --interval 60 --daemon
+
+# Step 3（手动回收）：拉取 02_outbox 全部交付物（自动将 Docs 转 .md、Sheets 转 .csv，自动跳过 LOCK_* 与 DONE_*），
 #         随后将云端三区移入回收站恢复空闲态（加 --include-local-inbox 可顺带清空本地 01_inbox）
 gemini-bridge collect --include-local-inbox
 ```

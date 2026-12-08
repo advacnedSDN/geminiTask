@@ -404,6 +404,183 @@ class TestGeminiBridge(unittest.TestCase):
             self.assertTrue((cfg_copy.inbox_dir / ".gitkeep").is_file())
             self.assertFalse((cfg_copy.inbox_dir / "input.md").exists())
 
+    def test_watch_state_machine_pending_running_done_and_skip_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_copy = load_config(self.project_root / "config" / "bridge.yaml")
+            cfg_copy.root_dir = root
+            cfg_copy.raw["drive"]["folders"]["control"]["id"] = "ctrl_id"
+            cfg_copy.raw["drive"]["folders"]["inbox"]["id"] = "in_id"
+            cfg_copy.raw["drive"]["folders"]["outbox"]["id"] = "out_id"
+
+            fake_service = _FakeDriveService()
+            fake_service.files_res.items["ctl_task"] = {
+                "id": "ctl_task",
+                "name": "TASK.md",
+                "mimeType": "text/markdown",
+                "parents": ["ctrl_id"],
+                "modifiedTime": "2026-12-08T10:00:00Z",
+            }
+            syncer = DriveBridgeSyncer(fake_service, cfg_copy)
+            syncer._download_request_to_file = lambda req, dest: (  # type: ignore[method-assign]
+                dest.parent.mkdir(parents=True, exist_ok=True),
+                dest.write_bytes(req),
+            )
+
+            clock = {"t": 0.0, "step": 0}
+            logs: list[str] = []
+
+            def fake_sleep(sec: float) -> None:
+                clock["t"] += sec
+                clock["step"] += 1
+                step = clock["step"]
+                if step == 1:
+                    # Poll 2: Gemini starts and writes LOCK only -> RUNNING
+                    fake_service.files_res.items["lk"] = {
+                        "id": "lk",
+                        "name": "LOCK_T_WATCH_01_RUNNING",
+                        "mimeType": "application/vnd.google-apps.document",
+                        "parents": ["out_id"],
+                        "modifiedTime": "2026-12-08T10:05:00Z",
+                    }
+                elif step == 2:
+                    # Poll 3: Halfway written (only 1 OUT, no DONE yet) -> must NOT collect yet
+                    fake_service.files_res.items["o1"] = {
+                        "id": "o1",
+                        "name": "OUT_T_WATCH_01_2026-12-08_Report",
+                        "mimeType": "application/vnd.google-apps.document",
+                        "parents": ["out_id"],
+                        "modifiedTime": "2026-12-08T10:06:00Z",
+                    }
+                elif step == 3:
+                    # Poll 4: Second deliverable + DONE sentinel -> collect immediately!
+                    fake_service.files_res.items["o2"] = {
+                        "id": "o2",
+                        "name": "OUT_T_WATCH_01_2026-12-08_Issues",
+                        "mimeType": "application/vnd.google-apps.spreadsheet",
+                        "parents": ["out_id"],
+                        "modifiedTime": "2026-12-08T10:07:00Z",
+                    }
+                    fake_service.files_res.items["dn"] = {
+                        "id": "dn",
+                        "name": "DONE_T_WATCH_01",
+                        "mimeType": "application/vnd.google-apps.document",
+                        "parents": ["out_id"],
+                        "modifiedTime": "2026-12-08T10:07:05Z",
+                    }
+
+            res = syncer.watch_and_collect(
+                task_id="T_WATCH_01",
+                interval_sec=60,
+                timeout_sec=3600,
+                stable_polls=3,
+                sleep_fn=fake_sleep,
+                monotonic_fn=lambda: clock["t"],
+                log_fn=logs.append,
+            )
+            self.assertEqual(res.status, "COLLECTED")
+            self.assertEqual(res.polls, 4)
+            assert res.pull_report is not None
+            self.assertCountEqual(
+                res.pull_report.downloaded,
+                [
+                    "OUT_T_WATCH_01_2026-12-08_Report.md",
+                    "OUT_T_WATCH_01_2026-12-08_Issues.csv",
+                ],
+            )
+            # LOCK_ and DONE_ must never be downloaded locally, but MUST be trashed remotely
+            self.assertFalse((cfg_copy.outbox_dir / "LOCK_T_WATCH_01_RUNNING.md").exists())
+            self.assertFalse((cfg_copy.outbox_dir / "DONE_T_WATCH_01.md").exists())
+            self.assertEqual(syncer.list_folder("out_id"), [])
+            self.assertEqual(syncer.list_folder("ctrl_id"), [])
+
+    def test_watch_stable_fallback_without_done_sentinel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_copy = load_config(self.project_root / "config" / "bridge.yaml")
+            cfg_copy.root_dir = root
+            cfg_copy.raw["drive"]["folders"]["control"]["id"] = "ctrl_id"
+            cfg_copy.raw["drive"]["folders"]["inbox"]["id"] = "in_id"
+            cfg_copy.raw["drive"]["folders"]["outbox"]["id"] = "out_id"
+
+            fake_service = _FakeDriveService()
+            fake_service.files_res.items["o1"] = {
+                "id": "o1",
+                "name": "OUT_T_FALLBACK_2026-12-08_Report",
+                "mimeType": "application/vnd.google-apps.document",
+                "parents": ["out_id"],
+                "modifiedTime": "2026-12-08T10:10:00Z",
+            }
+            syncer = DriveBridgeSyncer(fake_service, cfg_copy)
+            syncer._download_request_to_file = lambda req, dest: (  # type: ignore[method-assign]
+                dest.parent.mkdir(parents=True, exist_ok=True),
+                dest.write_bytes(req),
+            )
+            clock = {"t": 0.0}
+            res = syncer.watch_and_collect(
+                task_id="T_FALLBACK",
+                interval_sec=60,
+                timeout_sec=3600,
+                stable_polls=3,
+                require_done=False,
+                sleep_fn=lambda s: clock.__setitem__("t", clock["t"] + s),
+                monotonic_fn=lambda: clock["t"],
+                log_fn=lambda _m: None,
+            )
+            self.assertEqual(res.status, "COLLECTED")
+            self.assertEqual(res.polls, 3)
+
+    def test_watch_timeout_and_network_error_never_clean_cloud(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_copy = load_config(self.project_root / "config" / "bridge.yaml")
+            cfg_copy.root_dir = root
+            cfg_copy.raw["drive"]["folders"]["control"]["id"] = "ctrl_id"
+            cfg_copy.raw["drive"]["folders"]["inbox"]["id"] = "in_id"
+            cfg_copy.raw["drive"]["folders"]["outbox"]["id"] = "out_id"
+
+            fake_service = _FakeDriveService()
+            fake_service.files_res.items["ctl_task"] = {
+                "id": "ctl_task",
+                "name": "TASK.md",
+                "mimeType": "text/markdown",
+                "parents": ["ctrl_id"],
+                "modifiedTime": "2026-12-08T10:00:00Z",
+            }
+            syncer = DriveBridgeSyncer(fake_service, cfg_copy)
+
+            # Timeout case
+            clock = {"t": 0.0}
+            res_to = syncer.watch_and_collect(
+                task_id="T_NEVER",
+                interval_sec=60,
+                timeout_sec=120,
+                sleep_fn=lambda s: clock.__setitem__("t", clock["t"] + s),
+                monotonic_fn=lambda: clock["t"],
+                log_fn=lambda _m: None,
+            )
+            self.assertEqual(res_to.status, "TIMEOUT")
+            self.assertEqual(len(syncer.list_folder("ctrl_id")), 1)
+
+            # Consecutive network errors case
+            def always_fail(_fid: str) -> list[dict[str, Any]]:
+                raise ConnectionError("TLS disconnected")
+
+            syncer.list_folder = always_fail  # type: ignore[method-assign]
+            res_err = syncer.watch_and_collect(
+                task_id="T_NET",
+                interval_sec=10,
+                timeout_sec=3600,
+                max_consecutive_errors=3,
+                sleep_fn=lambda _s: None,
+                monotonic_fn=lambda: 0.0,
+                log_fn=lambda _m: None,
+            )
+            self.assertEqual(res_err.status, "NETWORK_ERROR")
+            self.assertEqual(res_err.polls, 3)
+            # Cloud TASK.md untouched
+            self.assertFalse(fake_service.files_res.items["ctl_task"].get("trashed", False))
+
 
 if __name__ == "__main__":
     unittest.main()

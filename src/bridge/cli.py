@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -205,10 +208,159 @@ def cmd_clean(cfg: BridgeConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def _notify_desktop(title: str, body: str) -> None:
+    """Best-effort non-blocking Linux desktop notification (silently skipped on headless hosts)."""
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", title, body],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except Exception:
+            pass
+
+
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _spawn_watch_daemon(cfg: BridgeConfig, task_id: str, args: argparse.Namespace) -> int:
+    """Spawn a detached zero-token background Python watcher for task_id."""
+    logs_dir = cfg.root_dir / "workspace" / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    pid_file = cfg.root_dir / f".bridge_watch_{task_id}.pid"
+    log_file = logs_dir / f"watch_{task_id}.log"
+
+    if pid_file.is_file():
+        try:
+            existing_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if _is_pid_running(existing_pid):
+                print(
+                    f"[INFO] task_id={task_id} 已有后台轮询进程运行中 (PID={existing_pid})，日志: {log_file}"
+                )
+                return 0
+        except ValueError:
+            pass
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "bridge",
+        "--config",
+        str(cfg.config_path),
+        "--non-interactive",
+        "watch",
+        "--task-id",
+        task_id,
+        "--interval",
+        str(getattr(args, "interval", 60)),
+        "--timeout",
+        str(getattr(args, "timeout", 7200)),
+        "--stable-polls",
+        str(getattr(args, "stable_polls", 3)),
+    ]
+    if getattr(args, "require_done", False):
+        cmd.append("--require-done")
+    if getattr(args, "out_dir", None):
+        cmd.extend(["--out-dir", str(Path(args.out_dir).resolve())])
+    if getattr(args, "no_clean", False):
+        cmd.append("--no-clean")
+    if getattr(args, "include_local_inbox", False):
+        cmd.append("--include-local-inbox")
+    if getattr(args, "force", False):
+        cmd.append("--force")
+
+    env = os.environ.copy()
+    src_dir = str(cfg.root_dir / "src")
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}:{existing_pp}" if existing_pp else src_dir
+
+    with log_file.open("a", encoding="utf-8") as log_fh:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cfg.root_dir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
+    print(f"[OK] 已启动后台 0 Token 轮询进程 (PID={proc.pid}, task_id={task_id})")
+    print(f"     实时日志: {log_file}")
+    print(f"     查看进度: tail -f {log_file}")
+    return 0
+
+
+def cmd_watch(cfg: BridgeConfig, args: argparse.Namespace) -> int:
+    """Zero-token background/foreground poller watching 02_outbox LOCK_/DONE_ markers."""
+    task_id = args.task_id
+    if not task_id:
+        task = parse_task_file(cfg.control_dir / "TASK.md")
+        task_id = task.task_id
+
+    if args.daemon:
+        return _spawn_watch_daemon(cfg, task_id, args)
+
+    pid_file = cfg.root_dir / f".bridge_watch_{task_id}.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    try:
+        service = build_drive_service(cfg, interactive=not args.non_interactive)
+        syncer = DriveBridgeSyncer(service, cfg)
+        out_dir = Path(args.out_dir).resolve() if args.out_dir else cfg.outbox_dir
+
+        def _flush_print(msg: str) -> None:
+            print(msg, flush=True)
+
+        result = syncer.watch_and_collect(
+            task_id=task_id,
+            interval_sec=float(args.interval),
+            timeout_sec=float(args.timeout),
+            stable_polls=int(args.stable_polls),
+            require_done=bool(args.require_done),
+            out_dir=out_dir,
+            auto_clean=not bool(args.no_clean),
+            include_local_inbox=bool(args.include_local_inbox),
+            force=bool(args.force),
+            log_fn=_flush_print,
+        )
+        if result.status == "COLLECTED":
+            files = result.pull_report.downloaded if result.pull_report else []
+            print(f"[DONE] 任务 {task_id} 已自动回收完成（{result.reason}）：", flush=True)
+            for rel in files:
+                print(f"  ↓ {out_dir / rel}", flush=True)
+            _notify_desktop(
+                f"Gemini_Bridge 完成: {task_id}",
+                f"已自动拉回 {len(files)} 份结果至 {out_dir}",
+            )
+            return 0
+        if result.status == "TIMEOUT":
+            print(f"[TIMEOUT] {result.reason}", file=sys.stderr, flush=True)
+            return 3
+        print(f"[ERROR] {result.reason}", file=sys.stderr, flush=True)
+        return 4
+    finally:
+        if pid_file.is_file():
+            try:
+                if int(pid_file.read_text(encoding="utf-8").strip()) == os.getpid():
+                    pid_file.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+
+
 def cmd_submit(cfg: BridgeConfig, args: argparse.Namespace) -> int:
     """Step 2: Optional clean-first, then validate & push TASK.md + 01_inbox materials."""
     # Always validate TASK.md BEFORE touching any remote folder!
-    parse_task_file(cfg.control_dir / "TASK.md")
+    task = parse_task_file(cfg.control_dir / "TASK.md")
 
     sanitizer = _make_sanitizer(cfg)
     # Fail fast on secret audit BEFORE cleaning remote zones!
@@ -244,6 +396,22 @@ def cmd_submit(cfg: BridgeConfig, args: argparse.Namespace) -> int:
         force=args.force or args.clean_first,
     )
     _print_push_summary("01_inbox", rep_in, args.dry_run)
+
+    if not args.dry_run and (args.watch or args.watch_daemon):
+        watch_args = argparse.Namespace(
+            task_id=task.task_id,
+            interval=args.interval,
+            timeout=args.timeout,
+            stable_polls=args.stable_polls,
+            require_done=args.require_done,
+            out_dir=args.out_dir,
+            no_clean=args.no_clean,
+            include_local_inbox=args.include_local_inbox,
+            force=args.force,
+            daemon=args.watch_daemon,
+            non_interactive=args.non_interactive,
+        )
+        return cmd_watch(cfg, watch_args)
     return 0
 
 
@@ -353,11 +521,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--include-local-inbox", action="store_true", help="同时清空本地 workspace/01_inbox")
     p_clean.set_defaults(func=cmd_clean)
 
-    p_submit = sub.add_parser("submit", help="Step 2：校验安全并上传 TASK.md 与 01_inbox（支持 --clean-first）")
+    p_submit = sub.add_parser("submit", help="Step 2：校验安全并上传 TASK.md 与 01_inbox（支持 --clean-first / --watch-daemon）")
     p_submit.add_argument("--clean-first", action="store_true", help="上传前先将云端三区移入回收站")
     p_submit.add_argument("--dry-run", action="store_true", help="仅预演")
     p_submit.add_argument("--force", action="store_true", help="忽略本地哈希缓存强制上传")
+    p_submit.add_argument("--watch", action="store_true", help="上传后在前台持续轮询 02_outbox 直到自动回收")
+    p_submit.add_argument("--watch-daemon", action="store_true", help="上传后拉起后台 0 Token 轮询进程自动回收并立即返回")
+    p_submit.add_argument("--interval", type=int, default=60, help="轮询间隔秒数（默认 60）")
+    p_submit.add_argument("--timeout", type=int, default=7200, help="轮询总超时秒数（默认 7200）")
+    p_submit.add_argument("--stable-polls", type=int, default=3, help="无 DONE_ 时 OUT_ 稳定兜底轮数（默认 3）")
+    p_submit.add_argument("--require-done", action="store_true", help="严格等待 DONE_{task_id} 哨兵")
+    p_submit.add_argument("--out-dir", default=None, help="自定义结果落盘目录（默认 workspace/02_outbox）")
+    p_submit.add_argument("--no-clean", action="store_true", help="轮询拉回后不清理云端三区")
+    p_submit.add_argument("--include-local-inbox", action="store_true", help="自动回收后顺带清空本地 workspace/01_inbox")
     p_submit.set_defaults(func=cmd_submit)
+
+    p_watch = sub.add_parser("watch", help="0 Token 每分钟轮询 02_outbox 的 LOCK_/DONE_ 标记，完成后自动拉回并清场")
+    p_watch.add_argument("--task-id", default=None, help="要监听的 task_id（省略时自动读取 workspace/00_control/TASK.md）")
+    p_watch.add_argument("--interval", type=int, default=60, help="轮询间隔秒数（默认 60）")
+    p_watch.add_argument("--timeout", type=int, default=7200, help="总超时秒数（默认 7200 = 2 小时）")
+    p_watch.add_argument("--stable-polls", type=int, default=3, help="无 DONE_ 哨兵时 OUT_ 稳定兜底轮数（默认 3）")
+    p_watch.add_argument("--require-done", action="store_true", help="严格等待 DONE_{task_id}，禁用稳定窗口兜底")
+    p_watch.add_argument("--out-dir", default=None, help="自定义结果落盘目录（默认 workspace/02_outbox）")
+    p_watch.add_argument("--no-clean", action="store_true", help="只拉回结果，不清理云端三区")
+    p_watch.add_argument("--include-local-inbox", action="store_true", help="回收后顺带清空本地 workspace/01_inbox")
+    p_watch.add_argument("--force", action="store_true", help="强制重新导出全部交付物")
+    p_watch.add_argument("--daemon", action="store_true", help="后台守护运行并立即返回 PID 与日志路径")
+    p_watch.set_defaults(func=cmd_watch)
 
     p_collect = sub.add_parser("collect", help="Step 3：拉取 02_outbox 结果到本地，随后清空云端三区（移入回收站）")
     p_collect.add_argument("--dry-run", action="store_true", help="仅预演")

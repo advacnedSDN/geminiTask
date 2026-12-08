@@ -16,7 +16,7 @@ geminiTask/
 ├── prompts/         # Gemini Web Task 固定引擎提示词 + 可复用设计/方案审核 Skill
 ├── workspace/       # 本地三区映射 (00_control / 01_inbox / 02_outbox)
 ├── samples/         # Phase 0 最小冒烟验证样本（含正常文档、口径冲突、缺损附录）
-├── src/bridge/      # 零 Token Python CLI（check / prep / init / clean / submit / collect / push / pull）
+├── src/bridge/      # 零 Token Python CLI（check / prep / init / clean / submit / watch / collect / push / pull）
 ├── deploy/          # 本地 cron 样例 & GitHub Actions 私有库自动推送模板
 ├── docs/            # 详细使用手册 (HOWTO.md)、架构设计 (DESIGN.md) & OAuth 指南 (OAUTH_SETUP.md)
 └── tests/           # 单元测试（校验解析器、安全扫描、预处理与 Upsert/Export 逻辑）
@@ -80,12 +80,13 @@ gemini-bridge prep load-samples
 # Step 1：清理云端三区残留（移入回收站，30 天内可找回），确保新任务环境干净
 gemini-bridge clean
 
-# Step 2：校验 TASK.md 与安全扫描后上传任务与材料（也可用 --clean-first 合并 Step 1+2）
-gemini-bridge submit --clean-first
+# Step 2：校验 TASK.md 与安全扫描后上传任务与材料（加 --watch-daemon 可顺手拉起每分钟 0 Token 后台轮询自动回收）
+gemini-bridge submit --clean-first --watch-daemon
 
-# （云端 Gemini Web Task 自动/手动执行完成）
+# （云端 Gemini Web Task 自动执行：建 LOCK_ → 写 OUT_* → 建 DONE_；后台 watch 检测到后自动拉回并清场）
 
-# Step 3：拉取 02_outbox 全部结果到本地 (.md/.csv)，随后自动将云端三区移入回收站恢复空闲态
+# Step 3（手动回收或独立启动轮询）：
+gemini-bridge watch --task-id <task_id> --interval 60 --daemon
 gemini-bridge collect
 ```
 
